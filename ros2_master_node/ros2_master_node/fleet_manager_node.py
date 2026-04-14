@@ -28,6 +28,8 @@ class FleetManagerNode(Node):
         }
 
         self.heartbeat_timeout_sec = 5.0
+        self.offline_timeout_sec = 10.0
+        self.last_published_status_json = ""
 
         self.status_pub = self.create_publisher(String, "/fleet/status", 10)
 
@@ -45,31 +47,60 @@ class FleetManagerNode(Node):
                 10,
             )
 
-        self.timer = self.create_timer(1.0, self.publish_fleet_status)
+        self.timer = self.create_timer(1.0, self.evaluate_and_publish_fleet_status)
         self.get_logger().info("fleet_manager_node started")
 
     def heartbeat_callback(self, msg: String, robot_id: str) -> None:
         robot = self.robots[robot_id]
+        was_online = robot.online
         robot.last_heartbeat_ns = self.get_clock().now().nanoseconds
         robot.online = True
         self.get_logger().debug(f"Heartbeat from {robot_id}: {msg.data}")
 
+        if not was_online:
+            self.publish_fleet_status_if_changed()
+
     def status_callback(self, msg: String, robot_id: str) -> None:
         robot = self.robots[robot_id]
-        robot.last_status = msg.data.strip()
-        self.get_logger().info(f"Status from {robot_id}: {robot.last_status}")
+        new_status = msg.data.strip()
 
-    def publish_fleet_status(self) -> None:
+        if robot.last_status == new_status:
+            return
+
+        robot.last_status = new_status
+        self.get_logger().info(f"Status from {robot_id}: {robot.last_status}")
+        self.publish_fleet_status_if_changed()
+
+    def evaluate_and_publish_fleet_status(self) -> None:
         now_ns = self.get_clock().now().nanoseconds
+        state_changed = False
 
         for robot in self.robots.values():
+            previous_online = robot.online
+
             if robot.last_heartbeat_ns == 0:
                 robot.online = False
-                continue
+            else:
+                age_sec = (now_ns - robot.last_heartbeat_ns) / 1e9
+                robot.online = age_sec < self.offline_timeout_sec
 
-            age_sec = (now_ns - robot.last_heartbeat_ns) / 1e9
-            robot.online = age_sec <= self.heartbeat_timeout_sec
+                if age_sec >= self.heartbeat_timeout_sec and robot.online:
+                    if robot.last_status != "idle":
+                        robot.last_status = "idle"
+                        state_changed = True
 
+                if age_sec >= self.offline_timeout_sec:
+                    if robot.last_status != "offline":
+                        robot.last_status = "offline"
+                        state_changed = True
+
+            if previous_online != robot.online:
+                state_changed = True
+
+        if state_changed:
+            self.publish_fleet_status_if_changed()
+
+    def publish_fleet_status_if_changed(self) -> None:
         payload = {
             "fleet": {
                 robot_id: asdict(robot)
@@ -77,8 +108,14 @@ class FleetManagerNode(Node):
             }
         }
 
+        payload_json = json.dumps(payload, sort_keys=True)
+        if payload_json == self.last_published_status_json:
+            return
+
+        self.last_published_status_json = payload_json
+
         msg = String()
-        msg.data = json.dumps(payload)
+        msg.data = payload_json
         self.status_pub.publish(msg)
         self.get_logger().info(f"Published fleet status: {msg.data}")
 
@@ -86,6 +123,7 @@ class FleetManagerNode(Node):
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = FleetManagerNode()
+    node.publish_fleet_status_if_changed()
     rclpy.spin(node)
     node.destroy_node()
     rclpy.shutdown()
