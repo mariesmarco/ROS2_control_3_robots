@@ -53,11 +53,17 @@ class FleetManagerNode(Node):
     def heartbeat_callback(self, msg: String, robot_id: str) -> None:
         robot = self.robots[robot_id]
         was_online = robot.online
+        previous_status = robot.last_status
+
         robot.last_heartbeat_ns = self.get_clock().now().nanoseconds
         robot.online = True
+
+        if robot.last_status in ("unknown", "idle", "offline"):
+            robot.last_status = "online"
+
         self.get_logger().debug(f"Heartbeat from {robot_id}: {msg.data}")
 
-        if not was_online:
+        if (not was_online) or (previous_status != robot.last_status):
             self.publish_fleet_status_if_changed()
 
     def status_callback(self, msg: String, robot_id: str) -> None:
@@ -80,6 +86,9 @@ class FleetManagerNode(Node):
 
             if robot.last_heartbeat_ns == 0:
                 robot.online = False
+                if robot.last_status == "online":
+                    robot.last_status = "offline"
+                    state_changed = True
             else:
                 age_sec = (now_ns - robot.last_heartbeat_ns) / 1e9
                 robot.online = age_sec < self.offline_timeout_sec
