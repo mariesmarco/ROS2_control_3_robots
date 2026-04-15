@@ -1,4 +1,5 @@
 import json
+import os
 import random
 
 import rclpy
@@ -6,21 +7,28 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 
-class Robot1AgentNode(Node):
-    def __init__(self):
-        super().__init__("robot1_agent_node")
+class RobotAgentNode(Node):
+    ALLOWED_COMMANDS = {"forward", "backward", "left", "right", "stop"}
 
-        self.robot_id = "robot1"
+    def __init__(self):
+        self.robot_id = os.getenv("ROBOT_ID", "robot1").strip() or "robot1"
+        super().__init__(f"{self.robot_id}_agent_node")
+
         self.status = "online"
         self.last_command = "none"
 
-        self.heartbeat_pub = self.create_publisher(String, "/robot1/heartbeat", 10)
-        self.status_pub = self.create_publisher(String, "/robot1/status", 10)
-        self.telemetry_pub = self.create_publisher(String, "/robot1/telemetry", 10)
+        self.heartbeat_topic = f"/{self.robot_id}/heartbeat"
+        self.status_topic = f"/{self.robot_id}/status"
+        self.telemetry_topic = f"/{self.robot_id}/telemetry"
+        self.command_topic = f"/{self.robot_id}/manual_cmd"
+
+        self.heartbeat_pub = self.create_publisher(String, self.heartbeat_topic, 10)
+        self.status_pub = self.create_publisher(String, self.status_topic, 10)
+        self.telemetry_pub = self.create_publisher(String, self.telemetry_topic, 10)
 
         self.command_sub = self.create_subscription(
             String,
-            "/robot1/manual_cmd",
+            self.command_topic,
             self.command_callback,
             10,
         )
@@ -29,17 +37,22 @@ class Robot1AgentNode(Node):
         self.create_timer(1.0, self.publish_status)
         self.create_timer(2.0, self.publish_telemetry)
 
-        self.get_logger().info("robot1_agent_node started")
+        self.get_logger().info(
+            f"{self.robot_id}_agent_node started. "
+            f"Publishing heartbeat={self.heartbeat_topic}, status={self.status_topic}, "
+            f"telemetry={self.telemetry_topic}; listening commands={self.command_topic}"
+        )
 
     def command_callback(self, msg):
         command = msg.data.strip().lower()
-        self.last_command = command
 
-        if command in ["forward", "backward", "left", "right", "stop"]:
-            self.status = "manual_control"
-            self.get_logger().info(f"Received command: {command}")
-        else:
+        if command not in self.ALLOWED_COMMANDS:
             self.get_logger().warn(f"Unknown command: {command}")
+            return
+
+        self.last_command = command
+        self.status = "idle" if command == "stop" else "manual_control"
+        self.get_logger().info(f"Received command: {command}")
 
     def publish_heartbeat(self):
         msg = String()
@@ -51,8 +64,8 @@ class Robot1AgentNode(Node):
         msg.data = self.status
         self.status_pub.publish(msg)
 
-    def publish_telemetry(self):
-        payload = {
+    def build_telemetry_payload(self):
+        return {
             "robot_id": self.robot_id,
             "temperature": round(random.uniform(28.0, 38.0), 2),
             "battery": round(random.uniform(60.0, 100.0), 2),
@@ -63,17 +76,18 @@ class Robot1AgentNode(Node):
             "packet_loss": round(random.uniform(0.0, 0.05), 3),
             "status": self.status,
             "last_command": self.last_command,
-            "ts": self.get_clock().now().to_msg().sec,
+            "ts": self.get_clock().now().nanoseconds,
         }
 
+    def publish_telemetry(self):
         msg = String()
-        msg.data = json.dumps(payload)
+        msg.data = json.dumps(self.build_telemetry_payload())
         self.telemetry_pub.publish(msg)
 
 
 def main(args=None):
     rclpy.init(args=args)
-    node = Robot1AgentNode()
+    node = RobotAgentNode()
     rclpy.spin(node)
     node.destroy_node()
     rclpy.shutdown()
