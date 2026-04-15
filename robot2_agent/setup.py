@@ -24,7 +24,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'robot2_agent_node = robot2_agent.robot2_agent_node:main'
+            'robot_agent_node = robot2_agent.robot_agent_node:main'
         ],
     },
 )
